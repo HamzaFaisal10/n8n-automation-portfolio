@@ -1,0 +1,135 @@
+{
+  "name": "Amazon Review & Competitor Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Amazon Review & Competitor Monitor\nEvery Monday: Apify scrapes the newest reviews of your (or competitor) Amazon products -> Gemini groups complaints and praises, flags urgent issues and suggests actions -> HTML report lands in your inbox.\n\n**Setup:** product URLs in **Review Monitor Settings** - Apify (OAuth) - Gmail - Google Gemini.",
+        "color": 4, "width": 760, "height": 200
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -280]
+    },
+    {
+      "parameters": { "rule": { "interval": [{ "field": "cronExpression", "expression": "0 9 * * 1" }] } },
+      "name": "Every Monday 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "r1", "name": "productUrls", "value": "https://www.amazon.com/dp/B09G9FPHY6, https://www.amazon.com/dp/B08N5WRWNW", "type": "string" },
+            { "id": "r2", "name": "maxReviewsPerProduct", "value": 20, "type": "number" },
+            { "id": "r3", "name": "apifyActorId", "value": "junglee~amazon-reviews-scraper", "type": "string" },
+            { "id": "r4", "name": "brandName", "value": "Your Brand", "type": "string" },
+            { "id": "r5", "name": "reportEmail", "value": "you@example.com", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Review Monitor Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "resource": "Actors",
+        "operation": "Run actor and get dataset",
+        "authentication": "apifyOAuth2Api",
+        "actorSource": "store",
+        "actorId": { "__rl": true, "mode": "id", "value": "={{ $json.apifyActorId }}" },
+        "actorInputMode": "json",
+        "customBody": "={{ JSON.stringify({ productUrls: $json.productUrls.split(',').map(u => ({ url: u.trim() })).filter(u => u.url), maxReviews: $json.maxReviewsPerProduct, sort: 'recent', includeGdprSensitive: false, filterByRatings: ['allStars'], reviewsUseProductVariantFilter: false, scrapeProductDetails: true }) }}",
+        "maxTotalChargeUsd": 0.5,
+        "memory": 1024,
+        "timeout": 140
+      },
+      "name": "Scrape Reviews with Apify",
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const reviews = $input.all().map(i => i.json).filter(r => r && r.success !== false && (r.text || r.title || r.reviewDescription || r.reviewTitle));\nconst byProduct = {};\nfor (const r of reviews) {\n  const key = r.productAsin || r.asin || 'Unknown product';\n  const name = r.product?.title || r.productTitle || ('ASIN ' + key);\n  if (!byProduct[key]) byProduct[key] = { product: name.length > 80 ? name.slice(0, 77) + '...' : name, url: r.product?.url || r.productUrl || '', ratings: [], lines: [] };\n  const rating = Number(r.ratingScore ?? r.ratingValue ?? parseFloat(String(r.rating ?? ''))) || 0;\n  if (rating) byProduct[key].ratings.push(rating);\n  byProduct[key].lines.push(`[${rating || '?'} stars] ${r.reviewTitle || r.title || ''} - ${String(r.reviewDescription || r.text || '').slice(0, 400)}`);\n}\nconst products = Object.values(byProduct).map(p => ({ product: p.product, reviewCount: p.lines.length, avgRating: p.ratings.length ? (p.ratings.reduce((a, b) => a + b, 0) / p.ratings.length).toFixed(2) : 'n/a', lowStarCount: p.ratings.filter(x => x <= 2).length }));\nconst text = Object.values(byProduct).map(p => `PRODUCT: ${p.product}\\n` + p.lines.slice(0, 60).join('\\n')).join('\\n\\n');\nif (!reviews.length) throw new Error('Apify returned no reviews. Check the product URLs and the Apify run log.');\nreturn [{ json: { totalReviews: reviews.length, products, productsJson: JSON.stringify(products), reviewsText: text.slice(0, 60000) } }];"
+      },
+      "name": "Group Reviews by Product",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "hasOutputParser": true,
+        "text": "=You analyze Amazon customer reviews for the brand {{ $('Review Monitor Settings').first().json.brandName }}.\nTotal reviews: {{ $json.totalReviews }}\nPer product stats: {{ $json.productsJson }}\n\nReviews:\n{{ $json.reviewsText }}\n\nFind the most common complaints (group similar ones and count mentions), the most common praises, anything urgent (safety, legal, fake product, listing errors), and 3-5 concrete action items for the seller. Base everything only on these reviews; do not invent numbers."
+      },
+      "name": "AI Finds Complaints & Trends",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [960, 300]
+    },
+    {
+      "parameters": { "modelName": "models/gemini-3-flash-preview", "options": { "maxOutputTokens": 4096, "temperature": 0.3 } },
+      "name": "Gemini Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [920, 540]
+    },
+    {
+      "parameters": {
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{\n  \"headline\": \"Packaging damage is the #1 complaint this week\",\n  \"overall_sentiment\": \"mixed\",\n  \"top_complaints\": [ { \"issue\": \"Arrives broken\", \"mentions\": 7, \"example\": \"handle was cracked\" } ],\n  \"top_praises\": [ { \"point\": \"Looks premium\", \"mentions\": 5 } ],\n  \"urgent_issues\": [ \"Several 1-star reviews about safety\" ],\n  \"action_items\": [ \"Add extra foam to the box\" ]\n}"
+      },
+      "name": "Report Format",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [1120, 540]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const a = $input.first().json.output || {};\nconst stats = $('Group Reviews by Product').first().json;\nconst li = (arr, f) => (arr || []).map(x => `<li>${f(x)}</li>`).join('') || '<li>None</li>';\nconst rows = (stats.products || []).map(p => `<tr><td>${p.product}</td><td>${p.reviewCount}</td><td>${p.avgRating}</td><td>${p.lowStarCount}</td></tr>`).join('');\nconst html = `<h2>Weekly Amazon Review Report</h2><p><b>${a.headline || ''}</b> (overall: ${a.overall_sentiment || 'n/a'}, ${stats.totalReviews} reviews)</p>` +\n  `<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse\"><tr><th>Product</th><th>Reviews</th><th>Avg rating</th><th>1-2 stars</th></tr>${rows}</table>` +\n  `<h3>Top complaints</h3><ul>${li(a.top_complaints, c => `${c.issue} (${c.mentions}x) - \"${c.example || ''}\"`)}</ul>` +\n  `<h3>What customers love</h3><ul>${li(a.top_praises, p => `${p.point} (${p.mentions}x)`)}</ul>` +\n  `<h3>Urgent</h3><ul>${li(a.urgent_issues, u => u)}</ul>` +\n  `<h3>Action items</h3><ol>${(a.action_items || []).map(x => `<li>${x}</li>`).join('')}</ol>`;\nreturn [{ json: { subject: `Weekly review report: ${a.headline || 'Amazon reviews'}`, html } }];"
+      },
+      "name": "Build Report Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Review Monitor Settings').first().json.reportEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Email Weekly Report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1480, 300]
+    }
+  ],
+  "connections": {
+    "Every Monday 9 AM": { "main": [[{ "node": "Review Monitor Settings", "type": "main", "index": 0 }]] },
+    "Review Monitor Settings": { "main": [[{ "node": "Scrape Reviews with Apify", "type": "main", "index": 0 }]] },
+    "Scrape Reviews with Apify": { "main": [[{ "node": "Group Reviews by Product", "type": "main", "index": 0 }]] },
+    "Group Reviews by Product": { "main": [[{ "node": "AI Finds Complaints & Trends", "type": "main", "index": 0 }]] },
+    "Gemini Model": { "ai_languageModel": [[{ "node": "AI Finds Complaints & Trends", "type": "ai_languageModel", "index": 0 }]] },
+    "Report Format": { "ai_outputParser": [[{ "node": "AI Finds Complaints & Trends", "type": "ai_outputParser", "index": 0 }]] },
+    "AI Finds Complaints & Trends": { "main": [[{ "node": "Build Report Email", "type": "main", "index": 0 }]] },
+    "Build Report Email": { "main": [[{ "node": "Email Weekly Report", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
