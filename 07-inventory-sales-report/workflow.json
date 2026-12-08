@@ -1,0 +1,228 @@
+{
+  "name": "Multi-channel Inventory + Sales Report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Multi-channel Inventory + Sales Report\nEvery morning: Shopify stock + yesterday's orders (and Amazon FBA stock when connected) -> one row per SKU logged to Google Sheet -> email with revenue, best sellers and **low-stock alerts**.\n\n**Setup**\n1. **Inventory Settings**: store subdomain, low-stock threshold, report email.\n2. Shopify credential (Admin API: read_products, read_orders, read_inventory).\n3. Google Sheet **Daily Inventory Report**, tab **Inventory Log**, headers: Date, Channel, SKU, Product, Stock, Sold Yesterday, Low Stock.\n4. Amazon (optional): set **includeAmazon = true** and fill the **Amazon SP-API (LWA)** credential. Needs an approved SP-API app in Seller Central.",
+        "color": 4, "width": 820, "height": 300
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -300]
+    },
+    {
+      "parameters": { "rule": { "interval": [{ "field": "cronExpression", "expression": "0 8 * * *" }] } },
+      "name": "Every Day 8 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "i1", "name": "storeSubdomain", "value": "your-store", "type": "string" },
+            { "id": "i2", "name": "apiVersion", "value": "2025-01", "type": "string" },
+            { "id": "i3", "name": "lowStockThreshold", "value": 5, "type": "number" },
+            { "id": "i4", "name": "reportEmail", "value": "you@example.com", "type": "string" },
+            { "id": "i5", "name": "includeAmazon", "value": false, "type": "boolean" },
+            { "id": "i6", "name": "amazonApiHost", "value": "sellingpartnerapi-na.amazon.com", "type": "string" },
+            { "id": "i7", "name": "amazonMarketplaceId", "value": "ATVPDKIKX0DER", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Inventory Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "method": "POST",
+        "url": "=https://{{ $json.storeSubdomain }}.myshopify.com/admin/oauth/access_token",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "{\"grant_type\": \"client_credentials\"}",
+        "options": {}
+      },
+      "name": "Get Shopify Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [360, 120]
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "method": "GET",
+        "url": "=https://{{ $('Inventory Settings').first().json.storeSubdomain }}.myshopify.com/admin/api/{{ $('Inventory Settings').first().json.apiVersion }}/products.json",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": { "parameters": [{ "name": "X-Shopify-Access-Token", "value": "={{ $('Get Shopify Access Token').first().json.access_token }}" }] },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": { "parameters": [{ "name": "limit", "value": "250" }, { "name": "fields", "value": "id,title,variants" }] },
+        "options": {}
+      },
+      "name": "Get Shopify Products & Stock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [480, 300],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "method": "GET",
+        "url": "=https://{{ $('Inventory Settings').first().json.storeSubdomain }}.myshopify.com/admin/api/{{ $('Inventory Settings').first().json.apiVersion }}/orders.json",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": { "parameters": [{ "name": "X-Shopify-Access-Token", "value": "={{ $('Get Shopify Access Token').first().json.access_token }}" }] },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            { "name": "status", "value": "any" },
+            { "name": "limit", "value": "250" },
+            { "name": "created_at_min", "value": "={{ $now.minus(1, 'day').startOf('day').toISO() }}" },
+            { "name": "created_at_max", "value": "={{ $now.startOf('day').toISO() }}" },
+            { "name": "fields", "value": "id,name,total_price,currency,line_items" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Get Yesterday's Shopify Orders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [720, 300],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "leftValue": "={{ $('Inventory Settings').first().json.includeAmazon }}", "operator": { "type": "boolean", "operation": "true", "singleValue": true }, "rightValue": "" }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Amazon Connected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.amazon.com/auth/o2/token",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": { "parameters": [{ "name": "grant_type", "value": "refresh_token" }] },
+        "options": {}
+      },
+      "name": "Get Amazon Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1200, 180],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://{{ $('Inventory Settings').first().json.amazonApiHost }}/fba/inventory/v1/summaries",
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            { "name": "details", "value": "true" },
+            { "name": "granularityType", "value": "Marketplace" },
+            { "name": "granularityId", "value": "={{ $('Inventory Settings').first().json.amazonMarketplaceId }}" },
+            { "name": "marketplaceIds", "value": "={{ $('Inventory Settings').first().json.amazonMarketplaceId }}" }
+          ]
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": { "parameters": [{ "name": "x-amz-access-token", "value": "={{ $json.access_token }}" }] },
+        "options": {}
+      },
+      "name": "Get Amazon FBA Inventory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1440, 180],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const s = $('Inventory Settings').first().json;\nconst products = $(\"Get Shopify Products & Stock\").first().json.products || [];\nconst orders = $(\"Get Yesterday's Shopify Orders\").first().json.orders || [];\nlet amazon = [];\ntry { amazon = $('Get Amazon FBA Inventory').first().json.payload?.inventorySummaries || []; } catch (e) { amazon = []; }\nconst sold = {};\nlet revenue = 0;\nfor (const o of orders) {\n  revenue += Number(o.total_price || 0);\n  for (const l of (o.line_items || [])) { sold[l.variant_id] = (sold[l.variant_id] || 0) + (l.quantity || 0); }\n}\nconst date = $now.toFormat('yyyy-MM-dd');\nconst rows = [];\nfor (const p of products) {\n  for (const v of (p.variants || [])) {\n    rows.push({ 'Date': date, 'Channel': 'Shopify', 'SKU': v.sku || String(v.id), 'Product': p.title + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), 'Stock': Number(v.inventory_quantity ?? 0), 'Sold Yesterday': sold[v.id] || 0 });\n  }\n}\nfor (const a of amazon) {\n  rows.push({ 'Date': date, 'Channel': 'Amazon FBA', 'SKU': a.sellerSku, 'Product': a.productName, 'Stock': Number(a.inventoryDetails?.fulfillableQuantity ?? a.totalQuantity ?? 0), 'Sold Yesterday': '' });\n}\nfor (const r of rows) r['Low Stock'] = r['Stock'] <= s.lowStockThreshold ? 'YES' : '';\nreturn rows.map(r => ({ json: { ...r, _revenue: revenue.toFixed(2), _orders: orders.length } }));"
+      },
+      "name": "Build Inventory Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Inventory Log" },
+        "columns": { "mappingMode": "autoMapInputData", "value": {}, "schema": [] },
+        "options": { "handlingExtraData": "ignoreIt" }
+      },
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1920, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const rows = $('Build Inventory Rows').all().map(i => i.json);\nconst low = rows.filter(r => r['Low Stock'] === 'YES');\nconst revenue = rows[0]?._revenue ?? '0.00';\nconst ordersCount = rows[0]?._orders ?? 0;\nconst top = [...rows].filter(r => Number(r['Sold Yesterday']) > 0).sort((a, b) => b['Sold Yesterday'] - a['Sold Yesterday']).slice(0, 5);\nconst tr = r => `<tr><td>${r.Channel}</td><td>${r.SKU}</td><td>${r.Product}</td><td>${r.Stock}</td><td>${r['Sold Yesterday']}</td></tr>`;\nconst table = list => list.length ? `<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse\"><tr><th>Channel</th><th>SKU</th><th>Product</th><th>Stock</th><th>Sold yesterday</th></tr>${list.map(tr).join('')}</table>` : '<p>None</p>';\nconst html = `<h2>Daily Sales & Inventory Report</h2><p><b>Yesterday:</b> ${ordersCount} Shopify orders, revenue ${revenue}</p>` +\n  `<h3>Low stock (${low.length})</h3>${table(low)}<h3>Best sellers yesterday</h3>${table(top)}<p>Full log is in the Google Sheet.</p>`;\nconst subject = (low.length ? `${low.length} low-stock items | ` : '') + `Daily report: ${ordersCount} orders, ${revenue} revenue`;\nreturn [{ json: { subject, html, lowCount: low.length } }];"
+      },
+      "name": "Build Daily Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2160, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Inventory Settings').first().json.reportEmail }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Email Daily Report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [2400, 300]
+    }
+  ],
+  "connections": {
+    "Every Day 8 AM": { "main": [[{ "node": "Inventory Settings", "type": "main", "index": 0 }]] },
+    "Inventory Settings": { "main": [[{ "node": "Get Shopify Access Token", "type": "main", "index": 0 }]] },
+    "Get Shopify Access Token": { "main": [[{ "node": "Get Shopify Products & Stock", "type": "main", "index": 0 }]] },
+    "Get Shopify Products & Stock": { "main": [[{ "node": "Get Yesterday's Shopify Orders", "type": "main", "index": 0 }]] },
+    "Get Yesterday's Shopify Orders": { "main": [[{ "node": "Amazon Connected?", "type": "main", "index": 0 }]] },
+    "Amazon Connected?": { "main": [[{ "node": "Get Amazon Access Token", "type": "main", "index": 0 }], [{ "node": "Build Inventory Rows", "type": "main", "index": 0 }]] },
+    "Get Amazon Access Token": { "main": [[{ "node": "Get Amazon FBA Inventory", "type": "main", "index": 0 }]] },
+    "Get Amazon FBA Inventory": { "main": [[{ "node": "Build Inventory Rows", "type": "main", "index": 0 }]] },
+    "Build Inventory Rows": { "main": [[{ "node": "Log to Google Sheet", "type": "main", "index": 0 }]] },
+    "Log to Google Sheet": { "main": [[{ "node": "Build Daily Email", "type": "main", "index": 0 }]] },
+    "Build Daily Email": { "main": [[{ "node": "Email Daily Report", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
