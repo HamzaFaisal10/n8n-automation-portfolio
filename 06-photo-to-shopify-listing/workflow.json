@@ -1,0 +1,157 @@
+{
+  "name": "Photo to AI Shopify Product Listing",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Photo -> AI Shopify Product Listing\nUpload a product photo in the form -> AI looks at the photo and writes title, description, tags and SEO text -> a **draft** product is created in Shopify with the photo -> you get an email with the link.\n\n**Setup**\n1. **Store Settings**: your store subdomain (the part before .myshopify.com) and notify email.\n2. Shopify credential: Admin API access (custom app with write_products).\n3. Google Gemini credential for the vision model, Gmail for the email.\n4. Open the form: click **Execute workflow** (test) or publish for the live form URL.",
+        "color": 4, "width": 720, "height": 260
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -260]
+    },
+    {
+      "parameters": {
+        "formTitle": "Add a product with AI",
+        "formDescription": "Upload one product photo. AI writes the title, description and tags and creates a draft product in Shopify.",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Product Photo", "fieldName": "photo", "fieldType": "file", "multipleFiles": false, "acceptFileTypes": ".jpg,.jpeg,.png,.webp", "requiredField": true },
+            { "fieldLabel": "Price", "fieldName": "price", "fieldType": "number", "placeholder": "29.99", "requiredField": true },
+            { "fieldLabel": "Brand / Vendor", "fieldName": "vendor", "placeholder": "e.g. Your Brand" },
+            { "fieldLabel": "Extra notes for AI (optional)", "fieldName": "notes", "fieldType": "textarea", "placeholder": "e.g. 100% cotton, handmade, size M" }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "path": "photo-to-shopify",
+          "respondWithOptions": { "values": { "respondWith": "text", "formSubmittedText": "Got it! Your draft product is being created in Shopify. Check your email in about a minute." } }
+        }
+      },
+      "name": "Product Photo Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  const bin = items[i].binary || {};\n  const key = bin.photo ? 'photo' : Object.keys(bin)[0];\n  if (!key) throw new Error('No photo was uploaded');\n  const buf = await this.helpers.getBinaryDataBuffer(i, key);\n  out.push({ json: { ...items[i].json, photoBase64: buf.toString('base64'), photoMime: bin[key].mimeType || 'image/jpeg' }, binary: { photo: bin[key] } });\n}\nreturn out;"
+      },
+      "name": "Prepare Photo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are an expert Shopify copywriter. Look at the attached product photo and write a store listing.\nSeller notes: {{ $json.notes || 'none' }}\nBrand: {{ $json.vendor || 'none' }}\n\nReturn ONLY valid JSON, no markdown, with these keys:\n{\n  \"title\": \"short, clear product title (max 70 chars)\",\n  \"description_html\": \"<p>2 short paragraphs</p><ul><li>3-5 key features</li></ul>\",\n  \"product_type\": \"one category, e.g. Mugs\",\n  \"tags\": [\"5-10 lowercase search tags\"],\n  \"seo_title\": \"max 60 chars\",\n  \"seo_description\": \"max 155 chars\"\n}\nOnly describe what you can see or what the notes say. Do not invent materials, sizes or certifications.",
+        "messages": { "messageValues": [{ "type": "HumanMessagePromptTemplate", "messageType": "imageBinary", "binaryImageDataKey": "photo", "imageDetail": "auto" }] }
+      },
+      "name": "AI Looks at Photo & Writes Listing",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [480, 300]
+    },
+    {
+      "parameters": { "modelName": "models/gemini-3-flash-preview", "options": { "maxOutputTokens": 1500, "temperature": 0.4 } },
+      "name": "Gemini Vision Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [480, 520]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const photos = $('Prepare Photo').all();\nreturn $input.all().map((item, i) => {\n  const c = item.json.content;\n  const raw = (c && c.parts && c.parts[0] && c.parts[0].text) || (Array.isArray(c) && c[0] && c[0].text) || (typeof c === 'string' ? c : '') || item.json.text || '';\n  const clean = String(raw).replace(/```json|```/g, '').trim();\n  let p;\n  try { p = JSON.parse(clean.slice(clean.indexOf('{'), clean.lastIndexOf('}') + 1)); }\n  catch (e) { p = { title: 'New product', description_html: '<p>' + clean + '</p>', product_type: '', tags: [] }; }\n  const src = (photos[i] || photos[0]).json;\n  const tags = Array.isArray(p.tags) ? p.tags.join(', ') : String(p.tags || '');\n  return { json: {\n    title: p.title,\n    seoTitle: p.seo_title || p.title,\n    seoDescription: p.seo_description || '',\n    product: {\n      title: p.title,\n      body_html: p.description_html,\n      product_type: p.product_type || '',\n      vendor: src.vendor || '',\n      tags,\n      status: 'draft',\n      variants: [ { price: String(src.price || '0') } ],\n      images: [ { attachment: src.photoBase64, alt: p.title } ],\n      metafields_global_title_tag: p.seo_title || p.title,\n      metafields_global_description_tag: p.seo_description || ''\n    }\n  } };\n});"
+      },
+      "name": "Build Shopify Product",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            { "id": "s1", "name": "storeSubdomain", "value": "your-store", "type": "string" },
+            { "id": "s2", "name": "apiVersion", "value": "2025-01", "type": "string" },
+            { "id": "s3", "name": "notifyEmail", "value": "you@example.com", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Store Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "method": "POST",
+        "url": "=https://{{ $json.storeSubdomain }}.myshopify.com/admin/oauth/access_token",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": { "parameters": [{ "name": "grant_type", "value": "client_credentials" }] },
+        "options": {}
+      },
+      "name": "Get Shopify Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1080, 100]
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "method": "POST",
+        "url": "=https://{{ $('Store Settings').item.json.storeSubdomain }}.myshopify.com/admin/api/{{ $('Store Settings').item.json.apiVersion }}/products.json",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": { "parameters": [{ "name": "X-Shopify-Access-Token", "value": "={{ $('Get Shopify Access Token').item.json.access_token }}" }] },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ product: $('Store Settings').item.json.product }) }}",
+        "options": {}
+      },
+      "name": "Create Draft Product in Shopify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Store Settings').item.json.notifyEmail }}",
+        "subject": "=New draft product: {{ $json.product.title }}",
+        "emailType": "html",
+        "message": "=<p>AI created a new <b>draft</b> product in Shopify from your photo.</p><p><b>{{ $json.product.title }}</b><br>Type: {{ $json.product.product_type }}<br>Tags: {{ $json.product.tags }}</p><p><a href=\"https://admin.shopify.com/store/{{ $('Store Settings').item.json.storeSubdomain }}/products/{{ $json.product.id }}\">Open it in Shopify admin</a> to review and publish.</p>",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Email Me the New Product",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1440, 300]
+    }
+  ],
+  "connections": {
+    "Product Photo Form": { "main": [[{ "node": "Prepare Photo", "type": "main", "index": 0 }]] },
+    "Prepare Photo": { "main": [[{ "node": "AI Looks at Photo & Writes Listing", "type": "main", "index": 0 }]] },
+    "Gemini Vision Model": { "ai_languageModel": [[{ "node": "AI Looks at Photo & Writes Listing", "type": "ai_languageModel", "index": 0 }]] },
+    "AI Looks at Photo & Writes Listing": { "main": [[{ "node": "Build Shopify Product", "type": "main", "index": 0 }]] },
+    "Build Shopify Product": { "main": [[{ "node": "Store Settings", "type": "main", "index": 0 }]] },
+    "Store Settings": { "main": [[{ "node": "Get Shopify Access Token", "type": "main", "index": 0 }]] },
+    "Get Shopify Access Token": { "main": [[{ "node": "Create Draft Product in Shopify", "type": "main", "index": 0 }]] },
+    "Create Draft Product in Shopify": { "main": [[{ "node": "Email Me the New Product", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
