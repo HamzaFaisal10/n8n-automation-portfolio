@@ -1,0 +1,205 @@
+{
+  "name": "Shopify AI Customer Support Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Shopify AI Support Agent\nNew customer email -> find their orders in Shopify (by email) -> AI writes a reply using the real order status + tracking and your policies -> reply sent -> hard cases (refund, damaged, angry, not sure) are escalated to your team by email.\n\n**Setup**\n1. **Support Settings**: store name, store subdomain, team email, your policies.\n2. Gmail: connect the support inbox. Shopify: Admin API token with read_orders. Google Gemini for the AI model.\n3. Publish -> it checks the inbox every minute.",
+        "color": 4, "width": 720, "height": 260
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -260]
+    },
+    {
+      "parameters": {
+        "pollTimes": { "item": [{ "mode": "everyMinute" }] },
+        "simple": false,
+        "filters": {
+          "q": "in:inbox -from:me -category:promotions -category:social -category:updates -category:forums subject:(order OR support OR refund OR shipping OR delivery OR tracking)",
+          "readStatus": "unread"
+        },
+        "options": {}
+      },
+      "name": "New Customer Email",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "storeSubdomain", "value": "your-store", "type": "string" },
+            { "id": "a2", "name": "apiVersion", "value": "2025-01", "type": "string" },
+            { "id": "a3", "name": "storeName", "value": "Your Store", "type": "string" },
+            { "id": "a4", "name": "teamEmail", "value": "team@example.com", "type": "string" },
+            { "id": "a5", "name": "policies", "value": "Shipping: orders ship in 1-2 business days, delivery 3-7 business days. Returns: 30 days, item unused, customer pays return shipping unless the item is damaged. Refunds go back to the original payment method within 5-10 days after we receive the return.", "type": "string" },
+            { "id": "a6", "name": "fromEmail", "value": "={{ String($json.from?.value?.[0]?.address ?? '').toLowerCase().trim() }}", "type": "string" },
+            { "id": "a7", "name": "fromName", "value": "={{ $json.from?.value?.[0]?.name ?? '' }}", "type": "string" },
+            { "id": "a8", "name": "subject", "value": "={{ $json.subject ?? '' }}", "type": "string" },
+            { "id": "a9", "name": "message", "value": "={{ String($json.text ?? '').split(/\\n\\s*On .+wrote:/)[0].slice(0, 3000) }}", "type": "string" },
+            { "id": "a10", "name": "messageId", "value": "={{ $json.id }}", "type": "string" },
+            { "id": "a11", "name": "orderNumber", "value": "={{ ((($json.subject ?? '') + ' ' + ($json.text ?? '')).match(/#?\\s?(\\d{4,})/) || [])[1] ?? '' }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Support Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "method": "POST",
+        "url": "=https://{{ $json.storeSubdomain }}.myshopify.com/admin/oauth/access_token",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": { "parameters": [{ "name": "grant_type", "value": "client_credentials" }] },
+        "options": {}
+      },
+      "name": "Get Shopify Access Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [360, 100]
+    },
+    {
+      "parameters": {
+        "authentication": "none",
+        "method": "GET",
+        "url": "=https://{{ $('Support Settings').item.json.storeSubdomain }}.myshopify.com/admin/api/{{ $('Support Settings').item.json.apiVersion }}/orders.json",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": { "parameters": [{ "name": "X-Shopify-Access-Token", "value": "={{ $('Get Shopify Access Token').item.json.access_token }}" }] },
+        "sendQuery": true,
+        "specifyQuery": "keypair",
+        "queryParameters": {
+          "parameters": [
+            { "name": "status", "value": "any" },
+            { "name": "email", "value": "={{ $('Support Settings').item.json.fromEmail }}" },
+            { "name": "limit", "value": "5" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Look Up Customer Orders in Shopify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [480, 300],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const orders = Array.isArray($json.orders) ? $json.orders : [];\nconst summary = orders.map(o => ({\n  order: o.name,\n  placed: o.created_at,\n  payment: o.financial_status,\n  fulfillment: o.fulfillment_status || 'unfulfilled',\n  cancelled: Boolean(o.cancelled_at),\n  total: o.total_price + ' ' + (o.currency || ''),\n  items: (o.line_items || []).map(l => l.quantity + 'x ' + l.title).join(', '),\n  tracking: (o.fulfillments || []).map(f => ({ carrier: f.tracking_company, number: f.tracking_number, url: f.tracking_url }))\n}));\nreturn { json: { orderCount: summary.length, orderSummary: summary.length ? JSON.stringify(summary, null, 2) : 'No orders found for this email address.' } };"
+      },
+      "name": "Summarize Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "hasOutputParser": true,
+        "text": "=You are the friendly customer support agent for the online store {{ $('Support Settings').item.json.storeName }}.\n\nStore policies:\n{{ $('Support Settings').item.json.policies }}\n\nCustomer: {{ $('Support Settings').item.json.fromName }} <{{ $('Support Settings').item.json.fromEmail }}>\nOrder number mentioned: {{ $('Support Settings').item.json.orderNumber || 'none' }}\nSubject: {{ $('Support Settings').item.json.subject }}\nMessage:\n\"\"\"\n{{ $('Support Settings').item.json.message }}\n\"\"\"\n\nThis customer's orders in Shopify:\n{{ $json.orderSummary }}\n\nTasks:\n1. category = one of: order_status, return_refund, product_question, damaged_or_wrong_item, cancel_or_change, complaint, other.\n2. Write a short, warm, plain-text reply (50-120 words). Use the real order data above (status, items, tracking link). Never invent order details, tracking numbers, discounts or promises. Sign off as \"{{ $('Support Settings').item.json.storeName }} Support\".\n3. needs_human = true if: the customer wants a refund or cancellation, the item is damaged or wrong, they are angry or threatening (chargeback, legal), no order could be found but they say they ordered, or you are not sure. In that case the reply should say a team member will follow up within 24 hours, and reason_for_human explains why in one sentence."
+      },
+      "name": "AI Support Agent Writes Reply",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [960, 300]
+    },
+    {
+      "parameters": { "modelName": "models/gemini-3-flash-preview", "options": { "temperature": 0.3 } },
+      "name": "Gemini Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [920, 540]
+    },
+    {
+      "parameters": {
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{\n  \"category\": \"order_status\",\n  \"reply\": \"Hi Sara, ...\",\n  \"needs_human\": false,\n  \"reason_for_human\": \"\"\n}"
+      },
+      "name": "Reply Format",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [1120, 540]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "reply",
+        "messageId": "={{ $('Support Settings').item.json.messageId }}",
+        "emailType": "text",
+        "message": "={{ $json.output.reply }}",
+        "options": { "appendAttribution": false, "replyToSenderOnly": true }
+      },
+      "name": "Reply to Customer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1240, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "leftValue": "={{ $('AI Support Agent Writes Reply').item.json.output.needs_human }}", "operator": { "type": "boolean", "operation": "true", "singleValue": true }, "rightValue": "" }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Needs a Human?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1480, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Support Settings').item.json.teamEmail }}",
+        "subject": "=Needs a human: {{ $('Support Settings').item.json.subject }}",
+        "emailType": "text",
+        "message": "=Customer: {{ $('Support Settings').item.json.fromName }} <{{ $('Support Settings').item.json.fromEmail }}>\nCategory: {{ $('AI Support Agent Writes Reply').item.json.output.category }}\nWhy: {{ $('AI Support Agent Writes Reply').item.json.output.reason_for_human }}\n\nTheir message:\n{{ $('Support Settings').item.json.message }}\n\nOrders found:\n{{ $('Summarize Orders').item.json.orderSummary }}\n\nWe already replied:\n{{ $('AI Support Agent Writes Reply').item.json.output.reply }}",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Escalate to Team",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1720, 200]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "markAsRead",
+        "messageId": "={{ $('Support Settings').item.json.messageId }}"
+      },
+      "name": "Mark Email as Read",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1960, 300]
+    }
+  ],
+  "connections": {
+    "New Customer Email": { "main": [[{ "node": "Support Settings", "type": "main", "index": 0 }]] },
+    "Support Settings": { "main": [[{ "node": "Get Shopify Access Token", "type": "main", "index": 0 }]] },
+    "Get Shopify Access Token": { "main": [[{ "node": "Look Up Customer Orders in Shopify", "type": "main", "index": 0 }]] },
+    "Look Up Customer Orders in Shopify": { "main": [[{ "node": "Summarize Orders", "type": "main", "index": 0 }]] },
+    "Summarize Orders": { "main": [[{ "node": "AI Support Agent Writes Reply", "type": "main", "index": 0 }]] },
+    "Gemini Model": { "ai_languageModel": [[{ "node": "AI Support Agent Writes Reply", "type": "ai_languageModel", "index": 0 }]] },
+    "Reply Format": { "ai_outputParser": [[{ "node": "AI Support Agent Writes Reply", "type": "ai_outputParser", "index": 0 }]] },
+    "AI Support Agent Writes Reply": { "main": [[{ "node": "Reply to Customer", "type": "main", "index": 0 }]] },
+    "Reply to Customer": { "main": [[{ "node": "Needs a Human?", "type": "main", "index": 0 }]] },
+    "Needs a Human?": { "main": [[{ "node": "Escalate to Team", "type": "main", "index": 0 }], [{ "node": "Mark Email as Read", "type": "main", "index": 0 }]] },
+    "Escalate to Team": { "main": [[{ "node": "Mark Email as Read", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
