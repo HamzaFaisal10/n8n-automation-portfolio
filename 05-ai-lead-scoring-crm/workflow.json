@@ -1,0 +1,210 @@
+{
+  "name": "AI Lead Intake, Scoring and CRM Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Get a free automation consultation",
+        "formDescription": "Tell us about your business and we'll get back to you within 24 hours.",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Name", "requiredField": true },
+            { "fieldLabel": "Email", "fieldType": "email", "requiredField": true },
+            { "fieldLabel": "Company" },
+            { "fieldLabel": "Website" },
+            {
+              "fieldLabel": "Monthly Budget",
+              "fieldType": "dropdown",
+              "fieldOptions": { "values": [{ "option": "Under $500" }, { "option": "$500 - $2,000" }, { "option": "$2,000 - $5,000" }, { "option": "$5,000+" }] }
+            },
+            { "fieldLabel": "What do you need help with?", "fieldType": "textarea", "requiredField": true }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "path": "lead-intake-form",
+          "respondWithOptions": { "values": { "respondWith": "text", "formSubmittedText": "Thanks! We'll review your request and get back to you within 24 hours." } }
+        }
+      },
+      "name": "Lead Intake Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": { "__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Leads" },
+        "filtersUI": { "values": [{ "lookupColumn": "Email", "lookupValue": "={{ $json.Email }}" }] },
+        "options": {}
+      },
+      "name": "Check Existing Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [240, 300],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "leftValue": "={{ $json.Email }}", "operator": { "type": "string", "operation": "empty", "singleValue": true }, "rightValue": "" }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Is New Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "hasOutputParser": true,
+        "text": "=You are a lead qualification assistant for an AI automation agency that builds workflow automations for e-commerce brands and small businesses.\n\nScore this inbound lead from 0 to 100 based on budget, how clear and specific their need is, whether it fits AI/workflow automation, and whether it looks like a real business.\n\nLead:\n- Name: {{ $('Lead Intake Form').item.json.Name }}\n- Company: {{ $('Lead Intake Form').item.json.Company }}\n- Website: {{ $('Lead Intake Form').item.json.Website }}\n- Monthly budget: {{ $('Lead Intake Form').item.json['Monthly Budget'] }}\n- Need: {{ $('Lead Intake Form').item.json['What do you need help with?'] }}\n\nCategories: Hot (70-100), Warm (40-69), Cold (0-39). The category must match the score.\nKeep the reason to one sentence. Suggest one concrete next action."
+      },
+      "name": "Score & Segment Lead",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [740, 300]
+    },
+    {
+      "parameters": { "modelName": "models/gemini-3-flash-preview", "options": { "temperature": 0.2 } },
+      "name": "Gemini Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [660, 520]
+    },
+    {
+      "parameters": {
+        "schemaType": "fromJson",
+        "jsonSchemaExample": "{\n  \"score\": 82,\n  \"category\": \"Hot\",\n  \"reason\": \"Clear need for order-tracking automation with a $2,000+ budget.\",\n  \"service_fit\": \"Order & inventory automation\",\n  \"next_action\": \"Book a call within 24 hours\"\n}"
+      },
+      "name": "Score Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [860, 520]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            { "id": "s1", "name": "Date", "value": "={{ $now.toFormat('yyyy-MM-dd HH:mm') }}", "type": "string" },
+            { "id": "s2", "name": "Name", "value": "={{ $('Lead Intake Form').item.json.Name }}", "type": "string" },
+            { "id": "s3", "name": "Email", "value": "={{ $('Lead Intake Form').item.json.Email }}", "type": "string" },
+            { "id": "s4", "name": "Company", "value": "={{ $('Lead Intake Form').item.json.Company }}", "type": "string" },
+            { "id": "s5", "name": "Website", "value": "={{ $('Lead Intake Form').item.json.Website }}", "type": "string" },
+            { "id": "s6", "name": "Budget", "value": "={{ $('Lead Intake Form').item.json['Monthly Budget'] }}", "type": "string" },
+            { "id": "s7", "name": "Need", "value": "={{ $('Lead Intake Form').item.json['What do you need help with?'] }}", "type": "string" },
+            { "id": "s8", "name": "Score", "value": "={{ $json.output.score }}", "type": "number" },
+            { "id": "s9", "name": "Category", "value": "={{ $json.output.category }}", "type": "string" },
+            { "id": "s10", "name": "Reason", "value": "={{ $json.output.reason }}", "type": "string" },
+            { "id": "s11", "name": "Service Fit", "value": "={{ $json.output.service_fit }}", "type": "string" },
+            { "id": "s12", "name": "Next Action", "value": "={{ $json.output.next_action }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Build Lead Row",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Leads" },
+        "columns": { "mappingMode": "autoMapInputData", "value": {}, "schema": [] },
+        "options": {}
+      },
+      "name": "Save Lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1240, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{ $json.Email }}",
+        "additionalFields": {
+          "companyName": "={{ $json.Company }}",
+          "firstName": "={{ String($json.Name || '').split(' ')[0] }}",
+          "lastName": "={{ String($json.Name || '').split(' ').slice(1).join(' ') }}",
+          "message": "=AI lead score: {{ $json.Score }}/100 ({{ $json.Category }})\nBudget: {{ $json.Budget }}\nNeed: {{ $json.Need }}\nWhy: {{ $json.Reason }}\nNext action: {{ $json['Next Action'] }}",
+          "websiteUrl": "={{ $json.Website }}"
+        },
+        "options": {}
+      },
+      "name": "Sync Lead to HubSpot CRM",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2.3,
+      "position": [1240, 520],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "leftValue": "={{ $('Build Lead Row').item.json.Category }}", "operator": { "type": "string", "operation": "equals" }, "rightValue": "Hot" }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Is Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1480, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "you@example.com",
+        "subject": "=Hot lead: {{ $('Build Lead Row').item.json.Name }} ({{ $('Build Lead Row').item.json.Company }}) - score {{ $('Build Lead Row').item.json.Score }}",
+        "emailType": "text",
+        "message": "=New hot lead just came in.\n\nName: {{ $('Build Lead Row').item.json.Name }}\nEmail: {{ $('Build Lead Row').item.json.Email }}\nCompany: {{ $('Build Lead Row').item.json.Company }}\nWebsite: {{ $('Build Lead Row').item.json.Website }}\nBudget: {{ $('Build Lead Row').item.json.Budget }}\n\nNeed: {{ $('Build Lead Row').item.json.Need }}\n\nScore: {{ $('Build Lead Row').item.json.Score }}\nWhy: {{ $('Build Lead Row').item.json.Reason }}\nNext action: {{ $('Build Lead Row').item.json['Next Action'] }}",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Alert Me (Hot Lead)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1720, 200]
+    },
+    {
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "from": "+10000000000",
+        "to": "+10000000000",
+        "toWhatsapp": true,
+        "message": "=Hot lead: {{ $('Build Lead Row').item.json.Name }} ({{ $('Build Lead Row').item.json.Company }})\nScore: {{ $('Build Lead Row').item.json.Score }}/100\nBudget: {{ $('Build Lead Row').item.json.Budget }}\nNeed: {{ $('Build Lead Row').item.json.Need }}\nEmail: {{ $('Build Lead Row').item.json.Email }}"
+      },
+      "name": "WhatsApp Me (Hot Lead)",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [1720, 420],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Lead Intake Form": { "main": [[{ "node": "Check Existing Lead", "type": "main", "index": 0 }]] },
+    "Check Existing Lead": { "main": [[{ "node": "Is New Lead?", "type": "main", "index": 0 }]] },
+    "Is New Lead?": { "main": [[{ "node": "Score & Segment Lead", "type": "main", "index": 0 }]] },
+    "Gemini Model": { "ai_languageModel": [[{ "node": "Score & Segment Lead", "type": "ai_languageModel", "index": 0 }]] },
+    "Score Schema": { "ai_outputParser": [[{ "node": "Score & Segment Lead", "type": "ai_outputParser", "index": 0 }]] },
+    "Score & Segment Lead": { "main": [[{ "node": "Build Lead Row", "type": "main", "index": 0 }]] },
+    "Build Lead Row": { "main": [[{ "node": "Save Lead", "type": "main", "index": 0 }, { "node": "Sync Lead to HubSpot CRM", "type": "main", "index": 0 }]] },
+    "Save Lead": { "main": [[{ "node": "Is Hot Lead?", "type": "main", "index": 0 }]] },
+    "Is Hot Lead?": { "main": [[{ "node": "Alert Me (Hot Lead)", "type": "main", "index": 0 }, { "node": "WhatsApp Me (Hot Lead)", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
