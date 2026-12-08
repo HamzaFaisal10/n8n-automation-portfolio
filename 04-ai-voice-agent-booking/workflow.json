@@ -1,0 +1,148 @@
+{
+  "name": "AI Voice Agent (Form -> Call -> Booking)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AI Voice Agent (form -> call -> calendar booking)\n**Part 1 (top):** someone fills the \"Try it live\" form -> Vapi calls their phone with your AI assistant -> you get an email.\n**Part 2 (bottom):** during the call, when the caller picks a time, Vapi calls this webhook (tool **book_meeting**) -> event is created in Google Calendar with an invite -> the AI tells the caller it is booked.\n\n**Setup in Vapi:**\n1. Create an assistant that greets {{name}}, asks about {{topic}}, offers a 30 min call, asks for a day/time, then calls book_meeting with name, email, start_time (ISO 8601 with timezone).\n2. Add a tool **book_meeting** (args: name, email, start_time, notes) with Server URL = this webhook's Production URL.\n3. Buy/import a phone number in Vapi. Put assistant id + phone number id in **Voice Settings**.\n4. Credential **Vapi API Key**: header Authorization: Bearer <private key>. Connect Google Calendar + Gmail.\n5. Publish the workflow, then put the form link on your website as a \"Try it live\" button.",
+        "color": 4, "width": 980, "height": 360
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-20, -340]
+    },
+    {
+      "parameters": {
+        "formTitle": "Get a call from our AI assistant",
+        "formDescription": "Enter your number and our AI voice agent will call you in a few seconds and book a meeting for you.",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Name", "fieldName": "name", "requiredField": true },
+            { "fieldLabel": "Phone (with country code)", "fieldName": "phone", "placeholder": "+1 512 555 0100", "requiredField": true },
+            { "fieldLabel": "Email", "fieldName": "email", "fieldType": "email", "requiredField": true },
+            { "fieldLabel": "What would you like to talk about?", "fieldName": "topic", "fieldType": "textarea" }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "path": "ai-voice-demo",
+          "respondWithOptions": { "values": { "respondWith": "text", "formSubmittedText": "Thanks! Our AI assistant is calling you now. Please pick up." } }
+        }
+      },
+      "name": "Try It Live Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            { "id": "v1", "name": "vapiAssistantId", "value": "YOUR_VAPI_ASSISTANT_ID", "type": "string" },
+            { "id": "v2", "name": "vapiPhoneNumberId", "value": "YOUR_VAPI_PHONE_NUMBER_ID", "type": "string" },
+            { "id": "v3", "name": "notifyEmail", "value": "you@example.com", "type": "string" },
+            { "id": "v4", "name": "cleanPhone", "value": "={{ '+' + String($json.phone).replace(/[^0-9]/g, '') }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Voice Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [240, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.vapi.ai/call",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ assistantId: $json.vapiAssistantId, phoneNumberId: $json.vapiPhoneNumberId, customer: { number: $json.cleanPhone, name: $json.name }, assistantOverrides: { variableValues: { name: $json.name, email: $json.email, topic: $json.topic || 'a quick intro call' } } }) }}",
+        "options": {}
+      },
+      "name": "Start AI Phone Call (Vapi)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [480, 200]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $('Voice Settings').item.json.notifyEmail }}",
+        "subject": "=AI is calling {{ $('Voice Settings').item.json.name }}",
+        "emailType": "text",
+        "message": "=New demo call started.\nName: {{ $('Voice Settings').item.json.name }}\nPhone: {{ $('Voice Settings').item.json.cleanPhone }}\nEmail: {{ $('Voice Settings').item.json.email }}\nTopic: {{ $('Voice Settings').item.json.topic }}\nVapi call id: {{ $json.id }}",
+        "options": { "appendAttribution": false }
+      },
+      "name": "Tell Me a Call Started",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [720, 200]
+    },
+    {
+      "parameters": { "httpMethod": "POST", "path": "vapi-book-meeting", "responseMode": "responseNode", "options": {} },
+      "name": "Vapi Books a Meeting (Tool Call)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [0, 560]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const msg = $json.body?.message || {};\nconst list = msg.toolCallList || (msg.toolWithToolCallList || []).map(t => t.toolCall) || [];\nconst call = list[0] || {};\nlet args = call.function?.arguments || {};\nif (typeof args === 'string') { try { args = JSON.parse(args); } catch (e) { args = {}; } }\nconst start = DateTime.fromISO(String(args.start_time || args.startTime || ''));\nreturn { json: {\n  toolCallId: call.id || '',\n  name: args.name || msg.call?.customer?.name || 'Guest',\n  email: args.email || '',\n  phone: msg.call?.customer?.number || '',\n  notes: args.notes || '',\n  startIso: start.isValid ? start.toISO() : '',\n  endIso: start.isValid ? start.plus({ minutes: 30 }).toISO() : '',\n  validTime: start.isValid\n} };"
+      },
+      "name": "Read Booking Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 560]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "create",
+        "calendar": { "__rl": true, "mode": "id", "value": "primary" },
+        "start": "={{ $json.startIso }}",
+        "end": "={{ $json.endIso }}",
+        "useDefaultReminders": true,
+        "additionalFields": {
+          "summary": "=Intro call with {{ $json.name }}",
+          "description": "=Booked by the AI voice agent.\nPhone: {{ $json.phone }}\nEmail: {{ $json.email }}\nNotes: {{ $json.notes }}",
+          "attendees": ["={{ $json.email }}"],
+          "sendUpdates": "all"
+        }
+      },
+      "name": "Book Meeting in Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.4,
+      "position": [480, 560],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ results: [ { toolCallId: $('Read Booking Details').item.json.toolCallId, result: $json.id ? ('Booked. The meeting is on ' + DateTime.fromISO($('Read Booking Details').item.json.startIso).toFormat(\"cccc d LLLL 'at' h:mm a\") + '. A calendar invite was sent to ' + $('Read Booking Details').item.json.email + '.') : 'Sorry, that time could not be booked. Please offer another time.' } ] }) }}",
+        "options": {}
+      },
+      "name": "Tell the AI Agent the Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [720, 560]
+    }
+  ],
+  "connections": {
+    "Try It Live Form": { "main": [[{ "node": "Voice Settings", "type": "main", "index": 0 }]] },
+    "Voice Settings": { "main": [[{ "node": "Start AI Phone Call (Vapi)", "type": "main", "index": 0 }]] },
+    "Start AI Phone Call (Vapi)": { "main": [[{ "node": "Tell Me a Call Started", "type": "main", "index": 0 }]] },
+    "Vapi Books a Meeting (Tool Call)": { "main": [[{ "node": "Read Booking Details", "type": "main", "index": 0 }]] },
+    "Read Booking Details": { "main": [[{ "node": "Book Meeting in Google Calendar", "type": "main", "index": 0 }]] },
+    "Book Meeting in Google Calendar": { "main": [[{ "node": "Tell the AI Agent the Result", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
