@@ -1,0 +1,161 @@
+{
+  "name": "Upwork AI Proposal Agent (2-click approval)",
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [{ "field": "minutes" }] } },
+      "name": "Every 5 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [224, -112]
+    },
+    {
+      "parameters": { "url": "=https://YOUR-UPWORK-JOBS-SOURCE/new-jobs", "options": {} },
+      "name": "Fetch new Upwork jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [448, -112]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You screen Upwork jobs for an Airbnb co-hosting business.\nServices: Airbnb co-hosting, guest communication, listing optimisation, pricing, cleaning coordination.\n\nJob title: {{ $json.title }}\nJob description: {{ $json.description }}\n\nAnswer only YES if this job matches the services, otherwise NO."
+      },
+      "name": "AI: Is this job a fit?",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [672, -112]
+    },
+    {
+      "parameters": { "model": { "__rl": true, "mode": "list", "value": "claude-sonnet-4-5" }, "options": {} },
+      "name": "Claude (filter)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [752, 128]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose", "version": 1 },
+          "conditions": [
+            { "leftValue": "={{ $json.text }}", "rightValue": "YES", "operator": { "type": "string", "operation": "contains" } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Relevant job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1024, -112]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "you@example.com",
+        "subject": "=New Upwork job: {{ $('Fetch new Upwork jobs').item.json.title }}",
+        "message": "={{ $('Fetch new Upwork jobs').item.json.title }}\n\n{{ $('Fetch new Upwork jobs').item.json.description }}\n\nWant to bid on this job?",
+        "approvalOptions": { "values": { "approvalType": "double" } },
+        "options": {}
+      },
+      "name": "Email job alert + wait for Yes",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1248, -112]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 1 },
+          "conditions": [
+            { "leftValue": "={{ $json.data.approved }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Approved job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1472, -112]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Write a short, personal Upwork proposal for this job, from an experienced Airbnb co-host.\nOpen with the client's main problem, show one relevant result, end with a simple question.\n\nJob: {{ $('Fetch new Upwork jobs').item.json.title }}\n{{ $('Fetch new Upwork jobs').item.json.description }}"
+      },
+      "name": "Claude writes proposal",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [1696, -112]
+    },
+    {
+      "parameters": { "model": { "__rl": true, "mode": "list", "value": "claude-sonnet-4-5" }, "options": {} },
+      "name": "Claude (writer)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [1776, 128]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "you@example.com",
+        "subject": "=Proposal ready: {{ $('Fetch new Upwork jobs').item.json.title }}",
+        "message": "={{ $json.text }}\n\nSend this bid?",
+        "approvalOptions": { "values": { "approvalType": "double" } },
+        "options": {}
+      },
+      "name": "Email proposal + wait for Yes",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1920, -112]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 1 },
+          "conditions": [
+            { "leftValue": "={{ $json.data.approved }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Approved proposal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2272, -112]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://YOUR-UPWORK-CONNECTOR/submit-proposal",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "jobId", "value": "={{ $('Fetch new Upwork jobs').item.json.id }}" },
+            { "name": "coverLetter", "value": "={{ $('Claude writes proposal').item.json.text }}" }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Submit bid via Upwork connector",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2496, -112]
+    }
+  ],
+  "connections": {
+    "Every 5 minutes": { "main": [[{ "node": "Fetch new Upwork jobs", "type": "main", "index": 0 }]] },
+    "Fetch new Upwork jobs": { "main": [[{ "node": "AI: Is this job a fit?", "type": "main", "index": 0 }]] },
+    "Claude (filter)": { "ai_languageModel": [[{ "node": "AI: Is this job a fit?", "type": "ai_languageModel", "index": 0 }]] },
+    "AI: Is this job a fit?": { "main": [[{ "node": "Relevant job?", "type": "main", "index": 0 }]] },
+    "Relevant job?": { "main": [[{ "node": "Email job alert + wait for Yes", "type": "main", "index": 0 }]] },
+    "Email job alert + wait for Yes": { "main": [[{ "node": "Approved job?", "type": "main", "index": 0 }]] },
+    "Approved job?": { "main": [[{ "node": "Claude writes proposal", "type": "main", "index": 0 }]] },
+    "Claude (writer)": { "ai_languageModel": [[{ "node": "Claude writes proposal", "type": "ai_languageModel", "index": 0 }]] },
+    "Claude writes proposal": { "main": [[{ "node": "Email proposal + wait for Yes", "type": "main", "index": 0 }]] },
+    "Email proposal + wait for Yes": { "main": [[{ "node": "Approved proposal?", "type": "main", "index": 0 }]] },
+    "Approved proposal?": { "main": [[{ "node": "Submit bid via Upwork connector", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
